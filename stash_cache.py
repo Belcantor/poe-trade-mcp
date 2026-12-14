@@ -106,6 +106,28 @@ def _normalize_tab_items(data: dict) -> list[dict]:
     return items
 
 
+def select_scan_tabs(tabs: list[dict], tab_names: list[str] | None = None) -> tuple[list[dict], list[str]]:
+    """Pick the tabs a stash scan should read.
+
+    With no tab_names, every tab whose name starts with '_' (the long-standing
+    default). With tab_names, those tabs by name, case-insensitive, in the order
+    given, each at most once. Returns (tabs, names that matched no tab).
+    """
+    if not tab_names:
+        return [t for t in tabs if t.get("n", "").startswith("_")], []
+    by_name = {t.get("n", "").strip().lower(): t for t in tabs}
+    chosen, missing, seen = [], [], set()
+    for name in tab_names:
+        key = name.strip().lower()
+        tab = by_name.get(key)
+        if tab is None:
+            missing.append(name)
+        elif key not in seen:
+            seen.add(key)
+            chosen.append(tab)
+    return chosen, missing
+
+
 class StashCache:
     """Caching wrapper around PoeApi stash endpoints."""
 
