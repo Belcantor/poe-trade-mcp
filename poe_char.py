@@ -30,7 +30,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 from poe_lib import PoeApi, load_config, build_pob_xml, PobAnalyzer
-from stash_cache import StashCache
+from stash_cache import StashCache, select_scan_tabs
 from rare_scorer import score_item
 
 from mcp.server import Server
@@ -172,7 +172,7 @@ TOOLS = [
     Tool(
         name="scan_stash_tabs",
         description=(
-            "Price all stash tabs whose name starts with '_'. "
+            "Price stash tabs: the ones named in tab_names, or by default every tab whose name starts with '_'. "
             "Rares are scored via rare_scorer; uniques are priced via price_history.db. "
             "Returns items above min_price chaos (default 5)."
         ),
@@ -190,6 +190,11 @@ TOOLS = [
                 "league": {
                     "type": "string",
                     "description": "League whose stash to use, e.g. Standard (default: POE_LEAGUE).",
+                },
+                "tab_names": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Tabs to scan, by name (case-insensitive), e.g. [\"Temp\"]. Default: every tab whose name starts with '_'. Names that match no tab are listed in errors.",
                 },
             },
         },
@@ -430,13 +435,13 @@ async def call_tool(name: str, arguments: dict):
             force     = arguments.get("force", True)
             cache     = StashCache(_api, arguments.get("league") or _league)
 
-            all_tabs       = cache.get_tab_list()
-            underscore_tabs = [t for t in all_tabs if t["n"].startswith("_")]
-            scanned_names  = [t["n"] for t in underscore_tabs]
+            all_tabs            = cache.get_tab_list()
+            scan_tabs, missing  = select_scan_tabs(all_tabs, arguments.get("tab_names"))
+            scanned_names       = [t["n"] for t in scan_tabs]
 
             all_items = []
-            errors    = []
-            for tab in underscore_tabs:
+            errors    = [f"{n}: no tab with this name" for n in missing]
+            for tab in scan_tabs:
                 try:
                     all_items.extend(cache.get_tab(tab["i"], force=force))
                 except Exception as e:
