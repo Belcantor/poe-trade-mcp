@@ -111,20 +111,23 @@ def select_scan_tabs(tabs: list[dict], tab_names: list[str] | None = None) -> tu
 
     With no tab_names, every tab whose name starts with '_' (the long-standing
     default). With tab_names, those tabs by name, case-insensitive, in the order
-    given, each at most once. Returns (tabs, names that matched no tab).
+    given, each at most once. When several tabs share a name, all of them are
+    scanned, in stash order. Returns (tabs, names that matched no tab).
     """
     if not tab_names:
         return [t for t in tabs if t.get("n", "").startswith("_")], []
-    by_name = {t.get("n", "").strip().lower(): t for t in tabs}
+    by_name: dict[str, list[dict]] = {}
+    for t in tabs:
+        by_name.setdefault(t.get("n", "").strip().lower(), []).append(t)
     chosen, missing, seen = [], [], set()
     for name in tab_names:
         key = name.strip().lower()
-        tab = by_name.get(key)
-        if tab is None:
+        matches = by_name.get(key)
+        if not matches:
             missing.append(name)
         elif key not in seen:
             seen.add(key)
-            chosen.append(tab)
+            chosen.extend(matches)
     return chosen, missing
 
 
