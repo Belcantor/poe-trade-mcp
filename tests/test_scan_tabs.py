@@ -44,6 +44,12 @@ class SelectScanTabs(unittest.TestCase):
     def test_duplicates_scanned_once(self):
         self.assertEqual(names(select_scan_tabs(TABS, ["Temp", "TEMP"])[0]), ["Temp"])
 
+    def test_tabs_sharing_a_name_are_all_scanned(self):
+        tabs = TABS + [{"i": 4, "n": "temp"}]
+        chosen, missing = select_scan_tabs(tabs, ["Temp"])
+        self.assertEqual([t["i"] for t in chosen], [1, 4])
+        self.assertEqual(missing, [])
+
 
 if __name__ == "__main__":
     unittest.main()
