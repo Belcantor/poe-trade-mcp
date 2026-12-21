@@ -30,7 +30,8 @@ if _HERE not in sys.path:
 
 from poe_lib import PoeApi, load_config, build_pob_xml, PobAnalyzer
 from stash_cache import StashCache, select_scan_tabs
-from rare_scorer import score_item
+from rare_scorer import score_item, classify_item, _required_level
+from scan_purpose import keep, parse_purpose, PURPOSE_SCHEMA, CHARACTER_LEVEL_SCHEMA
 from poe_pricer import _best_ninja_price, _item_traits
 
 from mcp.server import Server
@@ -63,7 +64,8 @@ def _ninja_unique_price(item: dict, league: str) -> dict | None:
     return _best_ninja_price(name, league, _item_traits(item))
 
 
-def scan_hits(items: list[dict], min_price: float, price_unique) -> dict:
+def scan_hits(items: list[dict], min_price: float, price_unique,
+              purpose: str | None = None, character_level: int | None = None) -> dict:
     """Sort scanned stash items into rares worth a trade lookup and priced uniques.
 
     Rares have no chaos price (the scorer is triage), so they are kept when
@@ -71,13 +73,22 @@ def scan_hits(items: list[dict], min_price: float, price_unique) -> dict:
     Uniques are priced by `price_unique(item)` (poe.ninja); those at or above
     min_price are kept, dearest first. Uniques poe.ninja doesn't list are named
     in unpriced_uniques rather than dropped silently.
+
+    `purpose` (see scan_purpose.py) swaps that rule for the shared filter:
+    prices keeps the same items as no purpose, vendor keeps the rest, build keeps
+    wearable rares and uniques needing at most `character_level`.
     """
     rare_hits, unique_hits, unpriced = [], [], []
     for item in items:
         rarity = item.get("rarity", "").lower()
         if rarity == "rare":
             r = score_item(item)
-            if r and r.should_trade_check:
+            if not r:
+                continue
+            wanted = r.should_trade_check if purpose is None else keep(
+                purpose, worth_selling=r.should_trade_check, slot=r.category,
+                required_level=r.required_level, character_level=character_level)
+            if wanted:
                 rare_hits.append({
                     "name":           r.name,
                     "slot":           r.category,
@@ -87,20 +98,32 @@ def scan_hits(items: list[dict], min_price: float, price_unique) -> dict:
                 })
         elif rarity == "unique":
             uname = item.get("name", "").strip('"')
+            base  = item.get("typeLine", "")
             ninja = price_unique(item)
             if not ninja:
-                unpriced.append(uname or item.get("typeLine", ""))
+                unpriced.append(uname or base)
+            worth = None if not ninja else ninja["chaos_value"] >= min_price
+            if purpose is None:
+                wanted = worth is True
+            else:
+                wanted = keep(purpose, worth_selling=worth, slot=classify_item(base),
+                              required_level=_required_level(item),
+                              character_level=character_level)
+            if not wanted:
                 continue
-            if ninja["chaos_value"] >= min_price:
-                hit = {"name": uname, "base": item.get("typeLine", ""),
-                       "price": ninja["chaos_value"]}
+            hit = {"name": uname, "base": base}
+            if ninja:
+                hit["price"] = ninja["chaos_value"]
                 if ninja.get("divine_value"):
                     hit["price_divine"] = ninja["divine_value"]
                 if ninja.get("links"):
                     hit["links"] = ninja["links"]
-                unique_hits.append(hit)
+            if purpose == "build":
+                hit["slot"] = classify_item(base)
+                hit["required_level"] = _required_level(item)
+            unique_hits.append(hit)
     rare_hits.sort(key=lambda x: x["score"], reverse=True)
-    unique_hits.sort(key=lambda x: x["price"], reverse=True)
+    unique_hits.sort(key=lambda x: x.get("price") or 0, reverse=True)
     return {"rare_hits": rare_hits, "unique_hits": unique_hits, "unpriced_uniques": unpriced}
 
 
@@ -203,7 +226,8 @@ TOOLS = [
             "Rares are scored via rare_scorer and returned when should_trade_check is set (worth a trade "
             "lookup), highest score first; the score is triage, not a price. Uniques are priced live on "
             "poe.ninja (matched to their links) and returned at or above min_price chaos (default 5); "
-            "uniques poe.ninja doesn't list are named in unpriced_uniques."
+            "uniques poe.ninja doesn't list are named in unpriced_uniques. "
+            "Optional purpose (prices, build, vendor) filters the result with the same rule as price_tab."
         ),
         inputSchema={
             "type": "object",
@@ -225,6 +249,8 @@ TOOLS = [
                     "items": {"type": "string"},
                     "description": "Tabs to scan, by name (case-insensitive), e.g. [\"Temp\"]. Default: every tab whose name starts with '_'. Names that match no tab are listed in errors.",
                 },
+                "purpose": PURPOSE_SCHEMA,
+                "character_level": CHARACTER_LEVEL_SCHEMA,
             },
         },
     ),
@@ -461,6 +487,8 @@ async def call_tool(name: str, arguments: dict):
         # ── scan_stash_tabs ──────────────────────────────────────────────────
         elif name == "scan_stash_tabs":
             min_price = arguments.get("min_price", 5)
+            purpose   = parse_purpose(arguments.get("purpose"))
+            character_level = arguments.get("character_level")
             force     = arguments.get("force", True)
             league    = arguments.get("league") or _league
             cache     = StashCache(_api, league)
@@ -478,7 +506,8 @@ async def call_tool(name: str, arguments: dict):
                     errors.append(f"{tab['n']}: {e}")
 
             hits = scan_hits(all_items, min_price,
-                             lambda item: _ninja_unique_price(item, league))
+                             lambda item: _ninja_unique_price(item, league),
+                             purpose, character_level)
 
             total_rares   = sum(1 for i in all_items if i.get("rarity","").lower()=="rare")
             total_uniques = sum(1 for i in all_items if i.get("rarity","").lower()=="unique")
@@ -488,6 +517,8 @@ async def call_tool(name: str, arguments: dict):
                 "total_rares":   total_rares,
                 "total_uniques": total_uniques,
                 "min_price":     min_price,
+                **({"purpose": purpose} if purpose else {}),
+                **({"character_level": character_level} if purpose == "build" and character_level is not None else {}),
                 **hits,
                 "errors":        errors,
             }

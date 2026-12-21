@@ -68,7 +68,7 @@ python poe_all.py sse      # HTTPS SSE on port 8490
 |------|-------------|
 | **`get_character`** | Fetch equipped items and passive tree for a character. |
 | **`get_character_pob`** | Fetch character data and return a complete Path of Building XML. |
-| **`scan_stash_tabs`** | Scan all stash tabs whose name starts with `_` (or the ones in `tab_names`). Rares worth a trade lookup are flagged by score; uniques are priced live on poe.ninja. |
+| **`scan_stash_tabs`** | Scan all stash tabs whose name starts with `_` (or the ones in `tab_names`). Rares worth a trade lookup are flagged by score; uniques are priced live on poe.ninja. Optional `purpose` (prices / build / vendor) filters the result. |
 | **`kf_check`** | Kinetic Fusillade breakpoint analysis via headless PoB. |
 
 #### get_character
@@ -94,8 +94,25 @@ python poe_all.py sse      # HTTPS SSE on port 8490
 |----------|------|---------|-------------|
 | `min_price` | integer | 5 | Minimum chaos value for uniques to include (rares have no price and are not filtered by it) |
 | `force` | boolean | true | Bypass stash cache and fetch fresh from API |
+| `league` | string | POE_LEAGUE | League whose stash to use |
+| `tab_names` | string[] | `_` tabs | Tabs to scan, by name (case-insensitive) |
+| `purpose` | string | none | `prices`, `build` or `vendor`; see [Scan purposes](#scan-purposes) |
+| `character_level` | integer | none | With `purpose: build`, only items needing at most this level |
 
-**Returns:** JSON with `scanned_tabs`, `total_rares`, `total_uniques`, `rare_hits` (rares with `should_trade_check` set, highest score first: name, slot, score, required_level, breakdown), `unique_hits` (live poe.ninja price, matched to links: name, base, price, plus price_divine and links when poe.ninja gives them), `unpriced_uniques` (names poe.ninja doesn't list), and `errors`.
+**Returns:** JSON with `scanned_tabs`, `total_rares`, `total_uniques`, `rare_hits` (rares with `should_trade_check` set, highest score first: name, slot, score, required_level, breakdown), `unique_hits` (live poe.ninja price, matched to links: name, base, price, plus price_divine and links when poe.ninja gives them), `unpriced_uniques` (names poe.ninja doesn't list), and `errors`. With a purpose, `purpose` is echoed and `rare_hits` / `unique_hits` hold what that purpose keeps; with `build`, unique hits also carry `slot` and `required_level`, and a unique poe.ninja doesn't list has no `price`.
+
+#### Scan purposes
+
+`scan_stash_tabs` and `price_tab` take the same optional `purpose`, decided by one shared filter (`scan_purpose.py`) so the two tools agree. With no purpose both return what they did before.
+
+| `purpose` | Keeps |
+|-----------|-------|
+| (none) | Unchanged: `scan_stash_tabs` returns flagged rares and uniques at or above `min_price`; `price_tab` returns rares scoring at least `min_score` |
+| `prices` | Items worth selling: rares over the bar, uniques priced at or above `min_price` |
+| `build` | Gear a character could wear: rares and uniques with a known slot, needing at most `character_level` when it is given. A shortlist only; use PoB (`compare_items` in pob-mcp) to see if one is an upgrade |
+| `vendor` | The rest: rares under the bar, uniques priced below `min_price`. Uniques poe.ninja doesn't list are never put here |
+
+The rare "bar" is `should_trade_check`. In `price_tab`, a non-zero `min_score` replaces it as the bar for `prices` and `vendor`.
 
 #### kf_check
 
@@ -381,7 +398,9 @@ Provide one of `tab_name` or `tab_index`.
 |----------|------|---------|-------------|
 | `tab_name` | string | -- | Tab name (case-insensitive) |
 | `tab_index` | integer | -- | Tab index (0-based) |
-| `min_score` | number | 0 | Only list rares scoring at least this much (0 = every rare) |
+| `min_score` | number | 0 | Only list rares scoring at least this much (0 = every rare). With `purpose` prices/vendor it is the bar between them (0 = use `should_trade_check`) |
+| `purpose` | string | none | `prices`, `build` or `vendor`; see [Scan purposes](#scan-purposes) |
+| `character_level` | integer | none | With `purpose: build`, only rares needing at most this level |
 | `include_minion_mods` | boolean | true | Score minion mods (minion damage/life/speed, +minion gem levels); false scores them 0 |
 | `force` | boolean | false | Force refresh stash data |
 
