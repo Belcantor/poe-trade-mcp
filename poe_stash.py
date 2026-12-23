@@ -18,6 +18,7 @@ if _HERE not in sys.path:
 from poe_lib import PoeApi, load_config
 from stash_cache import StashCache
 from rare_scorer import score_item, score_item_text, classify_item, mod_texts
+from scan_purpose import keep, parse_purpose, PURPOSE_SCHEMA, CHARACTER_LEVEL_SCHEMA
 
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
@@ -172,7 +173,8 @@ TOOLS = [
             "Score every rare item in a stash tab, highest score first. Each rare comes back with its "
             "score, should_trade_check (worth looking up on trade), the level needed to equip it, and "
             "the mod breakdown. The score is triage, not a chaos price: high scorers can still sell for "
-            "little, and a low scorer can suit a particular build. Use trade search for prices."
+            "little, and a low scorer can suit a particular build. Use trade search for prices. "
+            "Optional purpose (prices, build, vendor) filters the rares with the same rule as scan_stash_tabs."
         ),
         inputSchema={
             "type": "object",
@@ -187,8 +189,14 @@ TOOLS = [
                 },
                 "min_score": {
                     "type": "number",
-                    "description": "Only list rares scoring at least this much (default 0: every rare).",
+                    "description": (
+                        "Only list rares scoring at least this much (default 0: every rare). "
+                        "With purpose prices or vendor it is instead the bar between the two; "
+                        "0 means use should_trade_check as the bar. Ignored with purpose build."
+                    ),
                 },
+                "purpose": PURPOSE_SCHEMA,
+                "character_level": CHARACTER_LEVEL_SCHEMA,
                 "include_minion_mods": {
                     "type": "boolean",
                     "description": "Score minion mods (minion damage/life/speed, +minion gem levels). Default true; false scores them 0, e.g. for a pure attack build.",
@@ -292,6 +300,47 @@ def _item_summary(item):
     return summary
 
 
+def tab_rares(items: list[dict], min_score: float = 0, include_minion_mods: bool = True,
+              purpose: str | None = None, character_level: int | None = None) -> dict:
+    """price_tab's result for one tab's items: its rares, scored, highest first.
+
+    With no purpose, rares scoring at least min_score are listed. With a purpose
+    the shared filter in scan_purpose.py decides; for prices and vendor the bar
+    is min_score when it is set, otherwise should_trade_check.
+    """
+    rares = [i for i in items if i.get("frameType") == 2]
+    scored = []
+    for item in rares:
+        result = score_item(item, include_minion_mods)
+        if purpose is None:
+            wanted = result.total_score >= min_score
+        else:
+            worth = (result.total_score >= min_score) if min_score else result.should_trade_check
+            wanted = keep(purpose, worth_selling=worth, slot=result.category,
+                          required_level=result.required_level,
+                          character_level=character_level)
+        if wanted:
+            scored.append({
+                "name": result.name,
+                "category": result.category,
+                "ilvl": result.ilvl,
+                "required_level": result.required_level,
+                "score": result.total_score,
+                "should_trade_check": result.should_trade_check,
+                "good_mods": result.good_mod_count,
+                "junk_mods": result.junk_count,
+                "breakdown": result.breakdown,
+            })
+
+    scored.sort(key=lambda x: x["score"], reverse=True)
+    return {
+        "total_rares": len(rares),
+        "listed": len(scored),
+        "trade_check_count": sum(1 for s in scored if s["should_trade_check"]),
+        "items": scored,
+    }
+
+
 @app.call_tool()
 async def call_tool(name: str, arguments: dict):
     try:
@@ -363,6 +412,8 @@ async def call_tool(name: str, arguments: dict):
 
         elif name == "price_tab":
             min_score = arguments.get("min_score", 0)
+            purpose = parse_purpose(arguments.get("purpose"))
+            character_level = arguments.get("character_level")
             include_minion_mods = arguments.get("include_minion_mods", True)
             tab_name = arguments.get("tab_name")
             tab_index = arguments.get("tab_index")
@@ -392,30 +443,8 @@ async def call_tool(name: str, arguments: dict):
                 return [TextContent(type="text", text=f"Error: tab {tab_index} not cached. Run get_tab first to populate cache.")]
             items = json.loads(cache_file.read_text())
 
-            rares = [i for i in items if i.get("frameType") == 2]
-            scored = []
-            for item in rares:
-                result = score_item(item, include_minion_mods)
-                if result.total_score >= min_score:
-                    scored.append({
-                        "name": result.name,
-                        "category": result.category,
-                        "ilvl": result.ilvl,
-                        "required_level": result.required_level,
-                        "score": result.total_score,
-                        "should_trade_check": result.should_trade_check,
-                        "good_mods": result.good_mod_count,
-                        "junk_mods": result.junk_count,
-                        "breakdown": result.breakdown,
-                    })
-
-            scored.sort(key=lambda x: x["score"], reverse=True)
-            out = {
-                "total_rares": len(rares),
-                "listed": len(scored),
-                "trade_check_count": sum(1 for s in scored if s["should_trade_check"]),
-                "items": scored,
-            }
+            out = {**({"purpose": purpose} if purpose else {}),
+                   **tab_rares(items, min_score, include_minion_mods, purpose, character_level)}
             return [TextContent(type="text", text=json.dumps(out, indent=2))]
 
         elif name == "find_items":
